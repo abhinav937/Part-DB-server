@@ -18,108 +18,212 @@
  */
 
 import {Controller} from "@hotwired/stimulus";
-//import * as ZXing from "@zxing/library";
 
-import {Html5QrcodeScanner, Html5Qrcode} from "@part-db/html5-qrcode";
-import { generateCsrfToken, generateCsrfHeaders } from "../csrf_protection_controller";
+// Use the barcode-detector ponyfill directly (backed by zxing-wasm, configured in app.js).
+// We scan the full camera frame at full resolution, which is required to reliably read
+// dense 2D DataMatrix codes (e.g. DigiKey/Mouser EIGP114 labels) on mobile devices.
+// The previous html5-qrcode implementation cropped to a small box and failed to decode
+// these codes, especially on iOS/WebKit where no native BarcodeDetector exists.
+import {BarcodeDetector} from "barcode-detector/ponyfill";
 
 /* stimulusFetch: 'lazy' */
 
+const DETECT_FORMATS = [
+    "data_matrix", "qr_code", "aztec", "pdf417",
+    "code_128", "code_39", "code_93", "codabar", "itf",
+    "ean_13", "ean_8", "upc_a", "upc_e", "databar", "databar_expanded",
+];
+
 export default class extends Controller {
-    _scanner = null;
+    _detector = null;
+    _stream = null;
+    _video = null;
+    _canvas = null;
+    _ctx = null;
+    _rafId = null;
+    _busy = false;
+    _lastDetect = 0;
     _submitting = false;
     _lastDecodedText = "";
     _onInfoChange = null;
 
     connect() {
+        if (this._video) return; // prevent double init
 
-        // Prevent double init if connect fires twice
-        if (this._scanner) return;
-
-        // clear last decoded barcode when state changes on info box
+        // clear last decoded barcode when info mode toggles, so the same code can be re-scanned
         const info = document.getElementById("scan_dialog_info_mode");
         if (info) {
-            this._onInfoChange = () => {
-                this._lastDecodedText = "";
-            };
+            this._onInfoChange = () => { this._lastDecodedText = ""; };
             info.addEventListener("change", this._onInfoChange);
         }
 
-        const isMobile = window.matchMedia("(max-width: 768px)").matches;
-
-        //This function ensures, that the qrbox is 70% of the total viewport
-        let qrboxFunction = function(viewfinderWidth, viewfinderHeight) {
-            let minEdgePercentage = 0.7; // 70%
-            let minEdgeSize = Math.min(viewfinderWidth, viewfinderHeight);
-            let qrboxSize = Math.floor(minEdgeSize * minEdgePercentage);
-            return {
-                width: qrboxSize,
-                height: qrboxSize
-            };
+        try {
+            this._detector = new BarcodeDetector({formats: DETECT_FORMATS});
+        } catch (e) {
+            console.error("Could not create BarcodeDetector", e);
         }
 
-        //Try to get the number of cameras. If the number is 0, then the promise will fail, and we show the warning dialog
-        Html5Qrcode.getCameras().catch(() => {
+        // Build the scanner UI inside our element
+        this.element.innerHTML = "";
+
+        this._cameraSelect = document.createElement("select");
+        this._cameraSelect.className = "form-select mb-2 d-none";
+        this._cameraSelect.addEventListener("change", () => this._startCamera(this._cameraSelect.value));
+        this.element.appendChild(this._cameraSelect);
+
+        this._video = document.createElement("video");
+        this._video.setAttribute("playsinline", "");
+        this._video.setAttribute("muted", "");
+        this._video.style.width = "100%";
+        this._video.style.maxWidth = "600px";
+        this._video.style.borderRadius = "6px";
+        this._video.style.background = "#000";
+        this.element.appendChild(this._video);
+
+        this._canvas = document.createElement("canvas");
+        this._canvas.style.display = "none";
+        this.element.appendChild(this._canvas);
+        this._ctx = this._canvas.getContext("2d", {willReadFrequently: true});
+
+        this._start();
+    }
+
+    async _start() {
+        try {
+            await this._startCamera();
+            await this._listCameras();
+            // rebind to a preferred (rear) camera once labels are available
+            if (this._cameraSelect.value) {
+                await this._startCamera(this._cameraSelect.value);
+            }
+            this._loop();
+        } catch (e) {
+            console.error("Camera init failed", e);
             document.getElementById("scanner-warning")?.classList.remove("d-none");
+        }
+    }
+
+    async _startCamera(deviceId = null) {
+        if (this._stream) {
+            this._stream.getTracks().forEach(t => t.stop());
+            this._stream = null;
+        }
+        const base = {
+            width: {ideal: 1920},
+            height: {ideal: 1080},
+        };
+        const constraints = deviceId
+            ? {video: {...base, deviceId: {exact: deviceId}}}
+            : {video: {...base, facingMode: {ideal: "environment"}}};
+
+        this._stream = await navigator.mediaDevices.getUserMedia(constraints);
+        this._video.srcObject = this._stream;
+        await this._video.play();
+    }
+
+    async _listCameras() {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cams = devices.filter(d => d.kind === "videoinput");
+        if (cams.length <= 1) return; // no need for a selector
+
+        this._cameraSelect.innerHTML = "";
+        cams.forEach((d, i) => {
+            const opt = document.createElement("option");
+            opt.value = d.deviceId;
+            opt.textContent = d.label || ("Camera " + (i + 1));
+            this._cameraSelect.appendChild(opt);
         });
+        // Prefer a back/rear camera by label
+        const back = cams.find(d => /back|rear|environment/i.test(d.label));
+        if (back) this._cameraSelect.value = back.deviceId;
+        this._cameraSelect.classList.remove("d-none");
+    }
 
-        this._scanner = new Html5QrcodeScanner(this.element.id, {
-            fps: 10,
-            qrbox: qrboxFunction,
-            // Key change: shrink preview height on mobile
-            ...(isMobile ? { aspectRatio: 1.0 } : {}),
-            experimentalFeatures: {
-                //This option improves reading quality on android chrome
-                useBarCodeDetectorIfSupported: true,
-            },
-        }, false);
+    _loop() {
+        this._rafId = requestAnimationFrame(this._loop.bind(this));
 
-        this._scanner.render(this.onScanSuccess.bind(this));
+        if (!this._detector || this._busy || this._submitting) return;
+        if (!this._video || this._video.readyState < 2) return;
+
+        // Throttle detection to ~8/s to keep the phone responsive
+        const now = performance.now();
+        if (now - this._lastDetect < 120) return;
+        this._lastDetect = now;
+
+        const w = this._video.videoWidth, h = this._video.videoHeight;
+        if (!w || !h) return;
+
+        this._busy = true;
+        this._canvas.width = w;
+        this._canvas.height = h;
+        this._ctx.drawImage(this._video, 0, 0, w, h);
+
+        this._detector.detect(this._canvas).then((codes) => {
+            if (codes && codes.length) {
+                this.onScanSuccess(codes[0].rawValue);
+            }
+        }).catch(() => {
+            // ignore individual frame decode errors
+        }).finally(() => {
+            this._busy = false;
+        });
     }
 
     disconnect() {
+        if (this._rafId) cancelAnimationFrame(this._rafId);
+        this._rafId = null;
 
-        // If we already stopped/cleared before submit, nothing to do.
-        const scanner = this._scanner;
-        this._scanner = null;
+        if (this._stream) {
+            this._stream.getTracks().forEach(t => t.stop());
+            this._stream = null;
+        }
+        this._video = null;
         this._lastDecodedText = "";
 
-        // Unbind info-mode change handler (always do this, even if scanner is null)
         const info = document.getElementById("scan_dialog_info_mode");
         if (info && this._onInfoChange) {
             info.removeEventListener("change", this._onInfoChange);
         }
         this._onInfoChange = null;
-
-        if (!scanner) return;
-
-        try {
-            const p = scanner.clear?.();
-            if (p && typeof p.then === "function") p.catch(() => {});
-        } catch (_) {
-            // ignore
-        }
     }
-
 
     onScanSuccess(decodedText) {
         if (!decodedText) return;
 
-        const normalized = String(decodedText).trim();
-        if (!normalized) return;
-
-        // scan once per barcode
-        if (normalized === this._lastDecodedText) return;
-
-        // Mark as handled immediately (prevents spam even if callback fires repeatedly)
-        this._lastDecodedText = normalized;
+        // scan once per barcode (dedup on the raw decoded value)
+        if (decodedText === this._lastDecodedText) return;
+        this._lastDecodedText = decodedText;
+        this._submitting = true;
 
         const input = document.getElementById('scan_dialog_input');
-        input.value = decodedText;
+        // Encode non-printable characters (e.g. the GS/RS separators in EIGP114
+        // DigiKey/Mouser DataMatrix codes) as their Unicode control-picture
+        // representation before assigning. iOS/WebKit strips raw C0 control
+        // characters when set on a text input, which would destroy the barcode.
+        // The nonprintable-char-input controller decodes these pictures back into
+        // the real bytes in the hidden input that is actually submitted.
+        input.value = this.encodeNonPrintableChars(decodedText);
         //Trigger nonprintable char input controller to update the hidden input value
         input.dispatchEvent(new Event('input', { bubbles: true }));
 
         //Submit form
         document.getElementById('scan_dialog_form').requestSubmit();
+
+        // In info mode the page is not navigated away (a turbo-stream replaces the
+        // result area), so allow scanning again shortly after.
+        setTimeout(() => { this._submitting = false; }, 800);
+    }
+
+    /**
+     * Encode non-printable characters as their Unicode control-picture
+     * representation (e.g. 0x1D -> U+241D), mirroring the encoding used by the
+     * nonprintable-char-input controller. This keeps separator bytes alive
+     * through assignment to a text input on browsers (iOS/WebKit) that would
+     * otherwise strip raw C0 control characters.
+     */
+    encodeNonPrintableChars(str) {
+        return String(str).replace(/[\x00-\x1F\x7F]/g, (char) =>
+            String.fromCharCode(0x2400 + char.charCodeAt(0))
+        );
     }
 }

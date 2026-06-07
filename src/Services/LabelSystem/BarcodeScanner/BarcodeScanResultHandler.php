@@ -344,15 +344,35 @@ final readonly class BarcodeScanResultHandler
             return null;
         }
 
-        // Digi-Key: supplierPartNumber directly
+        // Digi-Key: resolve the part via keyword search first, then create from
+        // the canonical DigiKeyProductNumber (the search result's provider_id).
+        // The part numbers printed on the barcode (1P manufacturer no. / 30P
+        // Digi-Key no.) are not always accepted by the ProductDetails endpoint
+        // (e.g. backordered/obsolete parts return 404), whereas keyword search
+        // returns the canonical product number that ProductDetails can resolve.
+        // This mirrors the Mouser handling above and the manual search flow.
         if ($vendor === 'digikey') {
-            return [
-                'providerKey' => 'digikey',
-                'providerId' => $scanResult->supplierPartNumber ?? throw new \RuntimeException('Digikey barcode does not contain required supplier part number'),
-                'lotAmount' => $scanResult->quantity,
-                'lotName' => $scanResult->digikeyInvoiceNumber ?? $scanResult->digikeySalesOrderNumber ?? $scanResult->customerPO,
-                'lotUserBarcode' => $scanResult->rawInput,
-            ];
+            $keyword = $scanResult->supplierPartNumber
+                ?? $scanResult->digikeyPartNumber
+                ?? throw new \RuntimeException('Digikey barcode does not contain a usable part number');
+
+            $dtos = $this->infoRetriever->searchByKeyword(
+                keyword: $keyword,
+                providers: ["digikey"]
+            );
+            $best = $dtos[0] ?? null;
+
+            if ($best !== null) {
+                return [
+                    'providerKey' => 'digikey',
+                    'providerId' => $best->provider_id,
+                    'lotAmount' => $scanResult->quantity,
+                    'lotName' => $scanResult->digikeyInvoiceNumber ?? $scanResult->digikeySalesOrderNumber ?? $scanResult->customerPO,
+                    'lotUserBarcode' => $scanResult->rawInput,
+                ];
+            }
+
+            return null;
         }
 
         // Element14: can use supplierPartNumber directly
