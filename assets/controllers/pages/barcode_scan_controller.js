@@ -73,16 +73,20 @@ export default class extends Controller {
         this._cameraSelect.addEventListener("change", () => this._startCamera(this._cameraSelect.value));
         this.element.appendChild(this._cameraSelect);
 
-        // Wrapper so the camera controls can be overlaid on the video
+        // Square wrapper so the camera controls can be overlaid on the (cropped) video.
+        // Detection still runs on the full camera frame; the square is purely visual.
         this._wrap = document.createElement("div");
-        this._wrap.className = "position-relative";
-        this._wrap.style.maxWidth = "600px";
+        this._wrap.className = "position-relative mx-auto";
+        this._wrap.style.width = "100%";
+        this._wrap.style.aspectRatio = "1 / 1";
         this.element.appendChild(this._wrap);
 
         this._video = document.createElement("video");
         this._video.setAttribute("playsinline", "");
         this._video.setAttribute("muted", "");
         this._video.style.width = "100%";
+        this._video.style.height = "100%";
+        this._video.style.objectFit = "cover";   // fill the square, crop the edges
         this._video.style.display = "block";
         this._video.style.borderRadius = "6px";
         this._video.style.background = "#000";
@@ -97,6 +101,12 @@ export default class extends Controller {
         this._canvas.style.display = "none";
         this.element.appendChild(this._canvas);
         this._ctx = this._canvas.getContext("2d", {willReadFrequently: true});
+
+        // Smaller canvas for the fast (downscaled) first detection pass
+        this._smallCanvas = document.createElement("canvas");
+        this._smallCanvas.style.display = "none";
+        this.element.appendChild(this._smallCanvas);
+        this._smallCtx = this._smallCanvas.getContext("2d", {willReadFrequently: true});
 
         this._start();
     }
@@ -305,9 +315,10 @@ export default class extends Controller {
         if (!this._detector || this._busy || this._submitting) return;
         if (!this._video || this._video.readyState < 2) return;
 
-        // Throttle detection to ~8/s to keep the phone responsive
+        // Throttle detection (the _busy flag already prevents overlapping decodes, so this
+        // just caps how soon the next attempt can start after the previous one finishes).
         const now = performance.now();
-        if (now - this._lastDetect < 120) return;
+        if (now - this._lastDetect < 60) return;
         this._lastDetect = now;
 
         const w = this._video.videoWidth, h = this._video.videoHeight;
@@ -338,11 +349,30 @@ export default class extends Controller {
      * @returns {Promise<string|null>} the decoded value, or null
      */
     async _detectWithFallback(w, h) {
+        // Pass 1 (fast): downscaled frame. QR codes decode fine at lower resolution,
+        // so this is the quick common-case path and runs several times faster than full-res.
+        const MAX_DIM = 1024;
+        const scale = Math.min(1, MAX_DIM / Math.max(w, h));
+        if (scale < 1) {
+            const sw = Math.round(w * scale), sh = Math.round(h * scale);
+            this._smallCanvas.width = sw;
+            this._smallCanvas.height = sh;
+            this._smallCtx.drawImage(this._canvas, 0, 0, sw, sh);
+            let codes = await this._detector.detect(this._smallCanvas);
+            if (codes && codes.length) {
+                return codes[0].rawValue;
+            }
+        }
+
+        // Pass 2: full resolution. Needed for dense 2D codes (e.g. DigiKey/Mouser DataMatrix)
+        // that don't survive downscaling.
         let codes = await this._detector.detect(this._canvas);
         if (codes && codes.length) {
             return codes[0].rawValue;
         }
 
+        // Pass 3: inverted + contrast-boosted full frame, for low-contrast / light-on-light
+        // silkscreen codes.
         this._enhanceInverted(w, h);
         codes = await this._detector.detect(this._canvas);
         if (codes && codes.length) {
