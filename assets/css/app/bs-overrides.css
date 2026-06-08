@@ -42,9 +42,24 @@ label:not(.form-check-label, .custom-control-label) {
 }
 
 .dropdown-item,
-.dropdown-header,
-.dropdown-divider {
-    padding: .1rem 1.5rem;
+.dropdown-header {
+    padding: .25rem 1rem;
+}
+
+/* Touch devices: enlarge menu rows to a comfortable tap target (touch only,
+   desktop/mouse density is left untouched). */
+@media (hover: none) and (pointer: coarse) {
+    .dropdown-item {
+        min-height: 44px;
+        display: flex;
+        align-items: center;
+        padding: .6rem 1rem;
+    }
+
+    .navbar-nav .nav-link {
+        padding-top: .6rem;
+        padding-bottom: .6rem;
+    }
 }
 
 /* Hide tab content even, if tab contents are wrapped inside a form. */

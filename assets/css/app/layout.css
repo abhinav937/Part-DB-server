@@ -51,44 +51,17 @@ body {
     }
 }
 
-/*noinspection W3CssValidation*/
-@media  (max-width: 768px) {
-    .fixed-sidebar {
-        position: fixed;
-        top: 56px;
-        right: 0;
-        left: 0;
-        z-index: 1000;
-        width: inherit;
-        overflow-x: hidden;
-        overflow-y: auto;
-        /*noinspection W3CssValidation*/
-        -webkit-overflow-scrolling: touch;
-        max-height: 100%;
-        opacity: 0.97;
-        padding: 7px 15px 50px;
-        margin-top: -10px;
+/*
+ * On small screens the sidebar is rendered as a Bootstrap offcanvas drawer
+ * (.offcanvas-md on #sidebar-container, see base.html.twig). The offcanvas
+ * owns the mobile positioning/animation/backdrop, so the old hand-rolled
+ * fixed-overlay rules that used to live here have been removed.
+ */
 
-        /* Fill window */
-        height: 100%;
-
-        /** Hide scrollbar in Firefox and Edge **/
-        -ms-overflow-style: none;
-        /*noinspection CssInvalidPropertyValue*/
-        overflow: -moz-scrollbars-none;
-        /* Use standard version for hiding the scrollbar */
-        scrollbar-width: none;
-    }
-
-    #sidebar-container {
-        margin-top: 0;
-        padding-top: 5px;
-        background-color: #F8F8F8;
-    }
-
-    /* Hide devices menu */
-    #treeBox-devices {
-        display: none;
+/* Don't let the drawer get wider than the screen on narrow phones */
+@media (max-width: 400px) {
+    #sidebar-container.offcanvas-md {
+        --bs-offcanvas-width: 85vw;
     }
 }
 
@@ -135,12 +108,6 @@ showing the sidebar (on devices with md or higher)
     position: fixed;
     left: 2px;
     bottom: 50%;
-}
-
-@media (max-width: 576px) {
-    #sidebar-toggle-button {
-        display: none;
-    }
 }
 
 /********************************

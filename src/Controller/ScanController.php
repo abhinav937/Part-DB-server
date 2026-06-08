@@ -51,6 +51,9 @@ use App\Services\LabelSystem\BarcodeScanner\BarcodeSourceType;
 use App\Services\LabelSystem\BarcodeScanner\LocalBarcodeScanResult;
 use App\Services\LabelSystem\BarcodeScanner\LCSCBarcodeScanResult;
 use App\Services\LabelSystem\BarcodeScanner\EIGP114BarcodeScanResult;
+use App\Services\LabelSystem\BarcodeScanner\SSMGBarcodeScanResult;
+use App\Services\LabelSystem\BarcodeScanner\SSMGBoardRegistrar;
+use App\Entity\LabelSystem\LabelSupportedElement;
 use Doctrine\ORM\EntityNotFoundException;
 use InvalidArgumentException;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
@@ -75,6 +78,7 @@ class ScanController extends AbstractController
     public function __construct(
         protected BarcodeScanResultHandler $resultHandler,
         protected BarcodeScanHelper $barcodeNormalizer,
+        protected SSMGBoardRegistrar $ssmgRegistrar,
     ) {}
 
     #[Route(path: '', name: 'scan_dialog')]
@@ -98,6 +102,17 @@ class ScanController extends AbstractController
 
             try {
                 $scan = $this->barcodeNormalizer->scanBarcodeContent($input, $mode ?? null);
+
+                // Self-describing SSMG board: find or auto-create the design part + unit lot
+                // from the code itself, then treat it like a normal local scan (redirect/info).
+                if ($scan instanceof SSMGBarcodeScanResult && $this->isGranted('@parts.create')) {
+                    $lot = $this->ssmgRegistrar->register($scan);
+                    $scan = new LocalBarcodeScanResult(
+                        target_type: LabelSupportedElement::PART_LOT,
+                        target_id: $lot->getID(),
+                        source_type: BarcodeSourceType::USER_DEFINED
+                    );
+                }
 
                 // If not in info mode, mimic “normal scan” behavior: redirect if possible.
                 if (!$infoMode) {

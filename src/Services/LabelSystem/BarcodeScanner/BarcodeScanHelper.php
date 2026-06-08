@@ -116,10 +116,16 @@ final class BarcodeScanHelper
             return $result;
         }
 
-        //Try to parse as User defined barcode
+        //Try to parse as User defined barcode (this resolves already-registered SSMG boards
+        //to their lot, so it must run before the self-describing SSMG parser below)
         $result = $this->parseUserDefinedBarcode($input);
         if ($result !== null) {
             return $result;
+        }
+
+        //Self-describing SSMG PCB barcode (carries all metadata, no prior DB entry needed)
+        if (SSMGBarcodeScanResult::isSSMGBarcode($input)) {
+            return SSMGBarcodeScanResult::parse($input);
         }
 
         //If the barcode is formatted as EIGP114, we can parse it directly

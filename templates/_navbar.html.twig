@@ -5,7 +5,8 @@
 <nav class="navbar navbar-expand-md bg-body-tertiary border-bottom shadow-sm fixed-top py-0" id="navbar">
     <div class="container-fluid">
         <div class="d-flex justify-content-start align-items-center">
-            <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#sidebar-container">
+            <button type="button" class="navbar-toggler" data-bs-toggle="offcanvas" data-bs-target="#sidebar-container"
+                    aria-controls="sidebar-container">
                 <span class="visually-hidden">{% trans %}sidebar.toggle{% endtrans %}</span>
                 <!-- <span class="navbar-toggler-icon"></span> -->
                 <i class="fas fa-folder-open fa-lg fa-fw"></i>
@@ -43,7 +44,9 @@
                            href="{{ path("part_new") }}">{% trans %}tree.tools.edit.part{% endtrans %}</a>
 
                         {% if show_parts_create_dropdown %}
-                            <a class="nav-link dropdown-toggle d-inline-block ps-0" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false"></a>
+                            <a class="nav-link dropdown-toggle dropdown-toggle-split d-inline-block px-2" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                                <span class="visually-hidden">{% trans %}tree.tools.edit.part{% endtrans %}</span>
+                            </a>
                             <ul class="dropdown-menu">
                                 {% if is_granted('@info_providers.create_parts') %}
                                     <li>

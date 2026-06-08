@@ -37,6 +37,7 @@ const DETECT_FORMATS = [
 export default class extends Controller {
     _detector = null;
     _stream = null;
+    _track = null;
     _video = null;
     _canvas = null;
     _ctx = null;
@@ -46,6 +47,7 @@ export default class extends Controller {
     _submitting = false;
     _lastDecodedText = "";
     _onInfoChange = null;
+    _torchOn = false;
 
     connect() {
         if (this._video) return; // prevent double init
@@ -71,14 +73,25 @@ export default class extends Controller {
         this._cameraSelect.addEventListener("change", () => this._startCamera(this._cameraSelect.value));
         this.element.appendChild(this._cameraSelect);
 
+        // Wrapper so the camera controls can be overlaid on the video
+        this._wrap = document.createElement("div");
+        this._wrap.className = "position-relative";
+        this._wrap.style.maxWidth = "600px";
+        this.element.appendChild(this._wrap);
+
         this._video = document.createElement("video");
         this._video.setAttribute("playsinline", "");
         this._video.setAttribute("muted", "");
         this._video.style.width = "100%";
-        this._video.style.maxWidth = "600px";
+        this._video.style.display = "block";
         this._video.style.borderRadius = "6px";
         this._video.style.background = "#000";
-        this.element.appendChild(this._video);
+        // Tap-to-focus
+        this._video.style.cursor = "crosshair";
+        this._video.addEventListener("click", this._onVideoTap.bind(this));
+        this._wrap.appendChild(this._video);
+
+        this._buildCameraControls();
 
         this._canvas = document.createElement("canvas");
         this._canvas.style.display = "none";
@@ -86,6 +99,56 @@ export default class extends Controller {
         this._ctx = this._canvas.getContext("2d", {willReadFrequently: true});
 
         this._start();
+    }
+
+    /** Build the (initially hidden) torch button, zoom slider and focus ring. */
+    _buildCameraControls() {
+        // Torch / flash toggle (top-right)
+        this._torchBtn = document.createElement("button");
+        this._torchBtn.type = "button";
+        this._torchBtn.className = "btn btn-dark btn-sm position-absolute d-none";
+        this._torchBtn.style.top = "8px";
+        this._torchBtn.style.right = "8px";
+        this._torchBtn.style.opacity = "0.85";
+        this._torchBtn.title = "Toggle flashlight";
+        this._torchBtn.innerHTML = '<i class="fas fa-bolt fa-fw"></i>';
+        this._torchBtn.addEventListener("click", this._toggleTorch.bind(this));
+        this._wrap.appendChild(this._torchBtn);
+
+        // Zoom slider (bottom, full width)
+        this._zoomWrap = document.createElement("div");
+        this._zoomWrap.className = "position-absolute d-none d-flex align-items-center gap-2 px-2 py-1";
+        this._zoomWrap.style.left = "8px";
+        this._zoomWrap.style.right = "8px";
+        this._zoomWrap.style.bottom = "8px";
+        this._zoomWrap.style.background = "rgba(0,0,0,0.45)";
+        this._zoomWrap.style.borderRadius = "6px";
+        this._zoomWrap.innerHTML = '<i class="fas fa-magnifying-glass-minus fa-fw text-white"></i>';
+
+        this._zoom = document.createElement("input");
+        this._zoom.type = "range";
+        this._zoom.className = "form-range";
+        this._zoom.style.flex = "1";
+        this._zoom.addEventListener("input", this._onZoom.bind(this));
+        this._zoomWrap.appendChild(this._zoom);
+
+        const zoomPlus = document.createElement("i");
+        zoomPlus.className = "fas fa-magnifying-glass-plus fa-fw text-white";
+        this._zoomWrap.appendChild(zoomPlus);
+        this._wrap.appendChild(this._zoomWrap);
+
+        // Tap-to-focus ring (visual feedback)
+        this._focusRing = document.createElement("div");
+        this._focusRing.className = "position-absolute";
+        this._focusRing.style.width = "60px";
+        this._focusRing.style.height = "60px";
+        this._focusRing.style.border = "2px solid #fff";
+        this._focusRing.style.borderRadius = "50%";
+        this._focusRing.style.boxShadow = "0 0 0 1px rgba(0,0,0,0.4)";
+        this._focusRing.style.pointerEvents = "none";
+        this._focusRing.style.transform = "translate(-50%, -50%)";
+        this._focusRing.style.display = "none";
+        this._wrap.appendChild(this._focusRing);
     }
 
     async _start() {
@@ -117,8 +180,105 @@ export default class extends Controller {
             : {video: {...base, facingMode: {ideal: "environment"}}};
 
         this._stream = await navigator.mediaDevices.getUserMedia(constraints);
+        this._track = this._stream.getVideoTracks()[0] ?? null;
+        this._torchOn = false;
         this._video.srcObject = this._stream;
         await this._video.play();
+
+        // Capabilities (torch/zoom) differ per camera, so refresh after each start
+        this._refreshCameraControls();
+    }
+
+    /** Show/hide torch and zoom controls based on the active track's capabilities. */
+    _refreshCameraControls() {
+        const caps = this._track?.getCapabilities?.() ?? {};
+
+        // Torch / flashlight
+        if (caps.torch) {
+            this._torchBtn.classList.remove("d-none");
+        } else {
+            this._torchBtn.classList.add("d-none");
+        }
+        this._torchBtn.classList.remove("active");
+
+        // Optical zoom
+        if (caps.zoom && typeof caps.zoom.max === "number" && caps.zoom.max > caps.zoom.min) {
+            this._zoom.min = caps.zoom.min;
+            this._zoom.max = caps.zoom.max;
+            this._zoom.step = caps.zoom.step || (caps.zoom.max - caps.zoom.min) / 100;
+            const current = this._track.getSettings?.().zoom;
+            this._zoom.value = (typeof current === "number") ? current : caps.zoom.min;
+            this._zoomWrap.classList.remove("d-none");
+        } else {
+            this._zoomWrap.classList.add("d-none");
+        }
+    }
+
+    async _toggleTorch() {
+        if (!this._track) return;
+        this._torchOn = !this._torchOn;
+        try {
+            await this._track.applyConstraints({advanced: [{torch: this._torchOn}]});
+            this._torchBtn.classList.toggle("active", this._torchOn);
+        } catch (e) {
+            console.warn("Torch not available", e);
+            this._torchOn = false;
+        }
+    }
+
+    async _onZoom() {
+        if (!this._track) return;
+        try {
+            await this._track.applyConstraints({advanced: [{zoom: Number(this._zoom.value)}]});
+        } catch (e) {
+            console.warn("Zoom not available", e);
+        }
+    }
+
+    _onVideoTap(event) {
+        const rect = this._video.getBoundingClientRect();
+        const px = event.clientX - rect.left;
+        const py = event.clientY - rect.top;
+
+        // Visual focus-ring feedback (works regardless of focus support)
+        this._showFocusRing(px, py);
+
+        // Attempt a hardware focus at the tapped point, if the camera supports it.
+        const nx = Math.min(1, Math.max(0, px / rect.width));
+        const ny = Math.min(1, Math.max(0, py / rect.height));
+        this._focusAt(nx, ny);
+    }
+
+    _showFocusRing(px, py) {
+        this._focusRing.style.left = px + "px";
+        this._focusRing.style.top = py + "px";
+        this._focusRing.style.display = "block";
+        this._focusRing.animate(
+            [
+                {transform: "translate(-50%, -50%) scale(1.4)", opacity: 0},
+                {transform: "translate(-50%, -50%) scale(1)", opacity: 1, offset: 0.3},
+                {transform: "translate(-50%, -50%) scale(1)", opacity: 0},
+            ],
+            {duration: 700, easing: "ease-out"}
+        ).onfinish = () => { this._focusRing.style.display = "none"; };
+    }
+
+    async _focusAt(nx, ny) {
+        if (!this._track) return;
+        const caps = this._track.getCapabilities?.() ?? {};
+        const advanced = {};
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes("single-shot")) {
+            advanced.focusMode = "single-shot";
+        }
+        if (caps.pointsOfInterest) {
+            advanced.pointsOfInterest = [{x: nx, y: ny}];
+        }
+        if (Object.keys(advanced).length === 0) return; // focus control unsupported
+        try {
+            await this._track.applyConstraints({advanced: [advanced]});
+        } catch (e) {
+            // Focus control is best-effort; ignore failures.
+        }
     }
 
     async _listCameras() {
@@ -158,15 +318,57 @@ export default class extends Controller {
         this._canvas.height = h;
         this._ctx.drawImage(this._video, 0, 0, w, h);
 
-        this._detector.detect(this._canvas).then((codes) => {
-            if (codes && codes.length) {
-                this.onScanSuccess(codes[0].rawValue);
+        this._detectWithFallback(w, h).then((value) => {
+            if (value) {
+                this.onScanSuccess(value);
             }
         }).catch(() => {
             // ignore individual frame decode errors
         }).finally(() => {
             this._busy = false;
         });
+    }
+
+    /**
+     * Detect on the current canvas. First a normal pass (the decoder binarizes
+     * internally and handles standard dark-on-light codes). If that finds nothing,
+     * a second pass enhances the frame for low-contrast / inverted codes — e.g. a
+     * light silkscreen QR on a light PCB substrate — by grayscaling, stretching
+     * contrast and inverting polarity, then tries again.
+     * @returns {Promise<string|null>} the decoded value, or null
+     */
+    async _detectWithFallback(w, h) {
+        let codes = await this._detector.detect(this._canvas);
+        if (codes && codes.length) {
+            return codes[0].rawValue;
+        }
+
+        this._enhanceInverted(w, h);
+        codes = await this._detector.detect(this._canvas);
+        if (codes && codes.length) {
+            return codes[0].rawValue;
+        }
+
+        return null;
+    }
+
+    /**
+     * In-place grayscale + contrast stretch + polarity inversion of the canvas,
+     * to make faint/inverted codes (light modules on a light background) decodable.
+     */
+    _enhanceInverted(w, h) {
+        const img = this._ctx.getImageData(0, 0, w, h);
+        const d = img.data;
+        const contrast = 1.8;                     // >1 stretches light/dark apart
+        const intercept = 128 * (1 - contrast);   // keep mid-gray fixed
+        for (let i = 0; i < d.length; i += 4) {
+            let g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; // luma
+            g = contrast * g + intercept;          // boost contrast
+            g = 255 - g;                           // invert polarity
+            if (g < 0) g = 0; else if (g > 255) g = 255;
+            d[i] = d[i + 1] = d[i + 2] = g;
+        }
+        this._ctx.putImageData(img, 0, 0);
     }
 
     disconnect() {
@@ -177,6 +379,8 @@ export default class extends Controller {
             this._stream.getTracks().forEach(t => t.stop());
             this._stream = null;
         }
+        this._track = null;
+        this._torchOn = false;
         this._video = null;
         this._lastDecodedText = "";
 
